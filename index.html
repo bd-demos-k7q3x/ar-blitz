@@ -108,6 +108,13 @@
     transition: opacity 0.25s ease;
   }
   .hud-hint.fade { opacity: 0; }
+  .hud-diag {
+    align-self: center; text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; line-height: 1.4; color: rgba(232, 236, 245, 0.72);
+    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+    max-width: 92%; padding: 0 4px;
+  }
   #errorBar {
     position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 40;
     background: #2a0d14; border: 1px solid #6b1f30; color: #ffc9d3;
@@ -149,6 +156,7 @@
   <h2 id="resultTitle">Time</h2>
   <p class="big" id="finalScore">0</p>
   <p id="resultLine">targets hit</p>
+  <p id="resultMode" class="diag"></p>
   <button id="againBtn" type="button">Play again</button>
   <button id="homeBtn" class="ghost" type="button">Back to start</button>
 </div>
@@ -159,6 +167,7 @@
     <div class="chip time" id="hudTimeChip"><span class="label">Time</span><span class="value" id="hudTime">30</span></div>
   </div>
   <div class="hud-hint" id="hudHint">Tap the floor to place the arena</div>
+  <div class="hud-diag" id="hudDiag"></div>
 </div>
 
 <div id="errorBar"></div>
@@ -176,7 +185,8 @@ const els = {
   startBtn: $('startBtn'), retryBtn: $('retryBtn'), againBtn: $('againBtn'), homeBtn: $('homeBtn'),
   status: $('status'),
   unsupportedTitle: $('unsupportedTitle'), unsupportedReason: $('unsupportedReason'), diag: $('diag'),
-  resultTitle: $('resultTitle'), finalScore: $('finalScore'), resultLine: $('resultLine'),
+  resultTitle: $('resultTitle'), finalScore: $('finalScore'), resultLine: $('resultLine'), resultMode: $('resultMode'),
+  hudDiag: $('hudDiag'),
   hud: $('hud'), hudScore: $('hudScore'), hudTime: $('hudTime'), hudTimeChip: $('hudTimeChip'), hudHint: $('hudHint'),
   errorBar: $('errorBar'),
 };
@@ -199,6 +209,10 @@ let session = null;
 let hitTestSource = null;
 let hitTestReady = false;
 let arenaPlaced = false;
+let arMode = 'none';          // 'hit-test' | 'fixed' | 'none'
+let refSpaceType = 'local';
+let fixedPlacementPending = false;
+const diagLog = [];
 const arenaOrigin = new THREE.Vector3();
 
 let score = 0;
@@ -470,31 +484,90 @@ async function startRound() {
 
   if (!renderer) buildScene();
 
+  diagLog.length = 0;
   try {
-    session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: ['dom-overlay', 'local-floor'],
-      domOverlay: { root: els.hud },
-    });
+    session = await requestARSession();
   } catch (err) {
     const name = (err && err.name) || 'Error';
     const reason = name === 'NotAllowedError'
       ? 'The camera permission was refused, so AR could not start. Allow camera access for this page in Chrome (tap the lock icon in the address bar, then Permissions), then try again.'
-      : name === 'NotSupportedError'
-        ? 'This phone supports AR, but not the surface-detection feature this game needs (hit-test). ARCore may need updating.'
-        : 'AR could not start (' + name + '). ' + ((err && err.message) || '');
-    showUnsupported('AR did not start', reason, 'requestSession: ' + name);
+      : 'AR could not start (' + name + '). ' + ((err && err.message) || '');
+    showUnsupported('AR did not start', reason, diagLog.join(' \u00b7 '));
     return;
   }
 
   await onSessionStarted(session);
 }
 
+// Surface detection (hit-test) is preferred: the player taps the real floor to
+// place the arena. Plenty of ARCore phones support immersive-ar without it, so
+// fall back to a fixed arena 1.5 m ahead instead of refusing to start.
+async function requestARSession() {
+  const domOverlay = { root: els.hud };
+
+  try {
+    const s = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test', 'local-floor'],
+      optionalFeatures: ['dom-overlay'],
+      domOverlay,
+    });
+    arMode = 'hit-test';
+    refSpaceType = 'local-floor';
+    diagLog.push('hit-test: on');
+    return s;
+  } catch (err) {
+    const name = (err && err.name) || 'Error';
+    diagLog.push('hit-test: ' + name);
+    if (name === 'NotAllowedError') throw err;
+  }
+
+  try {
+    const s = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['local-floor'],
+      optionalFeatures: ['dom-overlay'],
+      domOverlay,
+    });
+    arMode = 'fixed';
+    refSpaceType = 'local-floor';
+    diagLog.push('fallback: fixed placement');
+    return s;
+  } catch (err) {
+    const name = (err && err.name) || 'Error';
+    diagLog.push('local-floor: ' + name);
+    if (name === 'NotAllowedError') throw err;
+  }
+
+  const s = await navigator.xr.requestSession('immersive-ar', {
+    requiredFeatures: [],
+    optionalFeatures: ['dom-overlay'],
+    domOverlay,
+  });
+  arMode = 'fixed';
+  refSpaceType = 'local';
+  diagLog.push('fallback: fixed placement, no local-floor');
+  return s;
+}
+
+// Arena origin for the no-hit-test path: 1.5 m ahead of the viewer at floor level.
+function fixedArenaOrigin(viewerTransform, spaceType) {
+  const p = viewerTransform.position;
+  const o = viewerTransform.orientation;
+  const q = new THREE.Quaternion(o.x, o.y, o.z, o.w);
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+  forward.y = 0;
+  if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+  forward.normalize();
+  const floorY = spaceType === 'local-floor' ? 0 : p.y - 1.5;
+  return new THREE.Vector3(p.x, floorY, p.z).add(forward.multiplyScalar(1.5));
+}
+
 async function onSessionStarted(s) {
   s.addEventListener('select', selectHandler);
   s.addEventListener('end', onSessionEnd);
 
-  renderer.xr.setReferenceSpaceType('local');
+  try { diagLog.push('dom-overlay: ' + (s.domOverlayState ? 'on' : 'off')); } catch (e) {}
+
+  renderer.xr.setReferenceSpaceType(refSpaceType);
   try {
     await renderer.xr.setSession(s);
   } catch (err) {
@@ -508,10 +581,12 @@ async function onSessionStarted(s) {
   arenaPlaced = false;
   placingSince = performance.now();
   sweepHintShown = false;
+  fixedPlacementPending = arMode !== 'hit-test';
   score = 0;
   timeLeft = ROUND_SECONDS;
   updateHud();
-  setHint('Tap the floor to place the arena');
+  updateDiag();
+  setHint(arMode === 'hit-test' ? 'Tap the floor to place the arena' : 'Placing the arena in front of you');
 
   els.start.classList.add('hidden');
   els.unsupported.classList.add('hidden');
@@ -519,18 +594,27 @@ async function onSessionStarted(s) {
   els.hud.classList.remove('hidden');
   els.status.textContent = '';
 
-  try {
-    const viewerSpace = await s.requestReferenceSpace('viewer');
-    if (typeof s.requestHitTestSource === 'function') {
-      hitTestSource = await s.requestHitTestSource({ space: viewerSpace });
-      hitTestReady = true;
+  if (arMode === 'hit-test') {
+    try {
+      const viewerSpace = await s.requestReferenceSpace('viewer');
+      if (typeof s.requestHitTestSource === 'function') {
+        hitTestSource = await s.requestHitTestSource({ space: viewerSpace });
+        hitTestReady = true;
+      }
+    } catch (err) {
+      diagLog.push('hit-test source: ' + ((err && err.name) || 'failed'));
+      updateDiag();
     }
-  } catch (err) {
-    showError('Surface detection failed to start: ' + (err && err.message ? err.message : err));
   }
 
   clock.last = 0;
   renderer.setAnimationLoop(renderFrame);
+}
+
+function updateDiag() {
+  const text = diagLog.join('  \u00b7  ');
+  els.hudDiag.textContent = text;
+  els.resultMode.textContent = text;
 }
 
 function onSessionEnd() {
@@ -540,6 +624,7 @@ function onSessionEnd() {
   hitTestReady = false;
   session = null;
   reticle.visible = false;
+  fixedPlacementPending = false;
   targets.forEach((t) => { t.visible = false; t.userData.alive = false; });
   els.hud.classList.add('hidden');
   const wasRunning = roundRunning;
@@ -553,6 +638,7 @@ function endRound() {
   els.finalScore.textContent = String(score);
   els.resultLine.textContent = score === 1 ? 'target hit' : 'targets hit';
   els.resultTitle.textContent = score >= 12 ? 'Sharp shooting' : score >= 6 ? 'Not bad' : 'Warm-up done';
+  updateDiag();
   els.result.classList.remove('hidden');
   els.start.classList.add('hidden');
   els.unsupported.classList.add('hidden');
@@ -563,7 +649,7 @@ function renderFrame(time, frame) {
   const dt = clock.last ? Math.min((time - clock.last) / 1000, 0.1) : 0.016;
   clock.last = time;
 
-  if (frame && hitTestReady && hitTestSource && !arenaPlaced) {
+  if (frame && arMode === 'hit-test' && hitTestReady && hitTestSource && !arenaPlaced) {
     const refSpace = renderer.xr.getReferenceSpace();
     const results = frame.getHitTestResults(hitTestSource);
     if (results.length > 0) {
@@ -579,6 +665,19 @@ function renderFrame(time, frame) {
         setHint('Sweep your phone slowly across the floor');
       }
     }
+  }
+
+  if (frame && fixedPlacementPending) {
+    try {
+      const refSpace = renderer.xr.getReferenceSpace();
+      const viewerPose = refSpace ? frame.getViewerPose(refSpace) : null;
+      if (viewerPose && viewerPose.transform) {
+        fixedPlacementPending = false;
+        placeArena(fixedArenaOrigin(viewerPose.transform, refSpaceType));
+        reticle.visible = false;
+        setHint('Arena set 1.5 m ahead \u2014 tap the targets');
+      }
+    } catch (err) { /* try again next frame */ }
   }
 
   if (phase === 'playing') {
