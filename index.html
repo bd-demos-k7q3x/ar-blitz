@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07080d">
+<title>AR Target Blitz</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='10' fill='%23ff3b6b'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #f4f6fb;
+    --muted: #a7b0c2;
+    --accent: #36f0c8;
+    --hot: #ff3b6b;
+    --gold: #ffd166;
+    --bg: #07080d;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none; touch-action: none;
+  }
+  body { overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .screen {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; justify-content: center;
+    gap: 14px; padding: 28px 22px calc(28px + env(safe-area-inset-bottom));
+    background:
+      radial-gradient(120% 80% at 50% 0%, #17203a 0%, #0a0d16 55%, #07080d 100%);
+    overflow-y: auto;
+  }
+  .hidden { display: none !important; }
+
+  h1 { font-size: 32px; line-height: 1.05; margin: 0; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 22px; line-height: 1.2; margin: 0; letter-spacing: -0.01em; }
+  p { margin: 0; line-height: 1.45; font-size: 15px; color: var(--muted); }
+  .lead { color: #dfe5f0; font-size: 16px; }
+  .kicker {
+    font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--accent); font-weight: 600;
+  }
+  button {
+    font: inherit; font-weight: 650; font-size: 17px;
+    padding: 16px 20px; border-radius: 14px; border: 0;
+    background: var(--accent); color: #04231d;
+    width: 100%; max-width: 360px;
+  }
+  button:active { transform: scale(0.985); }
+  button.ghost {
+    background: transparent; color: var(--ink);
+    border: 1px solid #2a3346;
+  }
+  .status { font-size: 14px; color: var(--gold); min-height: 20px; }
+  .facts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .facts li {
+    font-size: 14px; color: var(--muted); line-height: 1.4;
+    padding-left: 18px; position: relative;
+  }
+  .facts li::before {
+    content: ""; position: absolute; left: 4px; top: 7px;
+    width: 6px; height: 6px; border-radius: 50%; background: #3b465c;
+  }
+  .diag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; color: #7d879b; line-height: 1.6;
+    border-top: 1px solid #1b2231; padding-top: 12px; margin-top: 4px;
+    word-break: break-word;
+  }
+  .big { font-size: 44px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+
+  /* In-AR HUD: this element is the WebXR dom-overlay root */
+  #hud {
+    position: fixed; inset: 0; z-index: 20;
+    pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: calc(14px + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom));
+    font-variant-numeric: tabular-nums;
+  }
+  .hud-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .chip {
+    background: rgba(8, 11, 18, 0.62);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 999px; padding: 8px 14px;
+    display: flex; align-items: baseline; gap: 7px;
+    backdrop-filter: blur(6px);
+  }
+  .chip .label {
+    font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted);
+  }
+  .chip .value { font-size: 20px; font-weight: 700; }
+  .chip.score .value { color: var(--accent); }
+  .chip.time .value { color: var(--gold); }
+  .chip.time.low .value { color: var(--hot); }
+  .hud-hint {
+    align-self: center; text-align: center;
+    background: rgba(8, 11, 18, 0.62);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 999px; padding: 10px 18px;
+    font-size: 14px; color: #e8ecf5; max-width: 88%;
+    transition: opacity 0.25s ease;
+  }
+  .hud-hint.fade { opacity: 0; }
+  #errorBar {
+    position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 40;
+    background: #2a0d14; border: 1px solid #6b1f30; color: #ffc9d3;
+    font-size: 13px; line-height: 1.4; padding: 10px 12px; border-radius: 10px;
+    display: none;
+  }
+</style>
+</head>
+<body>
+
+<div id="start" class="screen">
+  <p class="kicker">WebXR &middot; no install</p>
+  <h1>AR Target<br><span>Blitz</span></h1>
+  <p class="lead">Point your camera at the floor, tap to drop the arena, then tap the glowing targets to shoot them.</p>
+  <p>30 seconds. Four targets on the floor around you, and every hit spawns a new one.</p>
+  <button id="startBtn" type="button">Start AR</button>
+  <p id="status" class="status"></p>
+  <ul class="facts">
+    <li>Camera stays on your phone. Nothing is recorded or uploaded.</li>
+    <li>Needs Chrome on an Android phone with Google Play Services for AR (ARCore).</li>
+  </ul>
+</div>
+
+<div id="unsupported" class="screen hidden">
+  <p class="kicker">Can't start</p>
+  <h2 id="unsupportedTitle">This browser can't run AR mode</h2>
+  <p id="unsupportedReason"></p>
+  <ul class="facts">
+    <li>AR here needs Chrome on an Android phone, with Google Play Services for AR (ARCore) installed and up to date.</li>
+    <li>The page has to be opened over HTTPS, which this link is.</li>
+    <li>iPhones and desktop browsers don't support this kind of AR session.</li>
+  </ul>
+  <div id="diag" class="diag"></div>
+  <button id="retryBtn" class="ghost" type="button">Try again</button>
+</div>
+
+<div id="result" class="screen hidden">
+  <p class="kicker">Round over</p>
+  <h2 id="resultTitle">Time</h2>
+  <p class="big" id="finalScore">0</p>
+  <p id="resultLine">targets hit</p>
+  <button id="againBtn" type="button">Play again</button>
+  <button id="homeBtn" class="ghost" type="button">Back to start</button>
+</div>
+
+<div id="hud" class="hidden">
+  <div class="hud-bar">
+    <div class="chip score"><span class="label">Score</span><span class="value" id="hudScore">0</span></div>
+    <div class="chip time" id="hudTimeChip"><span class="label">Time</span><span class="value" id="hudTime">30</span></div>
+  </div>
+  <div class="hud-hint" id="hudHint">Tap the floor to place the arena</div>
+</div>
+
+<div id="errorBar"></div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const ROUND_SECONDS = 30;
+const TARGET_COUNT = 4;
+const HIT_RADIUS = 0.075;
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  start: $('start'), unsupported: $('unsupported'), result: $('result'),
+  startBtn: $('startBtn'), retryBtn: $('retryBtn'), againBtn: $('againBtn'), homeBtn: $('homeBtn'),
+  status: $('status'),
+  unsupportedTitle: $('unsupportedTitle'), unsupportedReason: $('unsupportedReason'), diag: $('diag'),
+  resultTitle: $('resultTitle'), finalScore: $('finalScore'), resultLine: $('resultLine'),
+  hud: $('hud'), hudScore: $('hudScore'), hudTime: $('hudTime'), hudTimeChip: $('hudTimeChip'), hudHint: $('hudHint'),
+  errorBar: $('errorBar'),
+};
+
+// Surface real failures instead of a silent broken screen.
+function showError(msg) {
+  els.errorBar.textContent = msg;
+  els.errorBar.style.display = 'block';
+}
+window.addEventListener('error', (e) => showError('Page error: ' + (e.message || 'unknown')));
+window.addEventListener('unhandledrejection', (e) => showError('Page error: ' + (e.reason && e.reason.message ? e.reason.message : e.reason)));
+
+/* ---------- three.js scene ---------- */
+
+let renderer = null, scene = null, camera = null, reticle = null, floorPad = null;
+const targets = [];
+const clock = { last: 0 };
+
+let session = null;
+let hitTestSource = null;
+let hitTestReady = false;
+let arenaPlaced = false;
+const arenaOrigin = new THREE.Vector3();
+
+let score = 0;
+let timeLeft = ROUND_SECONDS;
+let phase = 'idle'; // idle | placing | playing | over
+let roundRunning = false;
+let placingSince = 0;
+let sweepHintShown = false;
+let previewMode = false;
+
+const raycaster = new THREE.Raycaster();
+const tmpMatrix = new THREE.Matrix4();
+const tmpVec = new THREE.Vector3();
+
+function buildScene() {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(0x000000, 0);
+  renderer.xr.enabled = true;
+  renderer.domElement.style.zIndex = '1';
+  document.body.insertBefore(renderer.domElement, document.body.firstChild);
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 30);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x30363f, 1.5));
+  const key = new THREE.DirectionalLight(0xffffff, 1.7);
+  key.position.set(0.8, 2.2, 1.2);
+  scene.add(key);
+
+  // Placement reticle
+  reticle = new THREE.Mesh(
+    new THREE.RingGeometry(0.055, 0.075, 40).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x36f0c8, transparent: true, opacity: 0.95, side: THREE.DoubleSide })
+  );
+  reticle.visible = false;
+  scene.add(reticle);
+
+  // Soft glow pad marking the arena once placed
+  floorPad = new THREE.Mesh(
+    new THREE.RingGeometry(0.34, 0.40, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x36f0c8, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
+  );
+  floorPad.visible = false;
+  scene.add(floorPad);
+
+  for (let i = 0; i < TARGET_COUNT; i++) {
+    const t = makeTarget(i);
+    t.visible = false;
+    targets.push(t);
+    scene.add(t);
+  }
+
+  window.addEventListener('resize', () => {
+    if (!renderer || renderer.xr.isPresenting) return;
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+function makeTarget(i) {
+  const group = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.062, 0),
+    new THREE.MeshStandardMaterial({ color: 0xff3b6b, emissive: 0xff2f63, emissiveIntensity: 0.9, roughness: 0.4, metalness: 0.05 })
+  );
+  const halo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.105, 0.009, 8, 36),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95 })
+  );
+  halo.rotation.x = Math.PI / 2;
+  // Invisible sphere so a tap near the ring still counts as a hit
+  const hitbox = new THREE.Mesh(
+    new THREE.SphereGeometry(HIT_RADIUS, 10, 8),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  group.add(core, halo, hitbox);
+  group.userData = { core, halo, hitbox, phase: i * 1.7, alive: false, born: 0 };
+  return group;
+}
+
+function placeArena(point) {
+  arenaOrigin.copy(point);
+  arenaOrigin.y = Math.max(arenaOrigin.y, 0);
+  floorPad.position.copy(arenaOrigin).setY(arenaOrigin.y + 0.002);
+  floorPad.visible = true;
+  arenaPlaced = true;
+  phase = 'playing';
+  score = 0;
+  timeLeft = ROUND_SECONDS;
+  updateHud();
+  setHint('Now tap the targets');
+  targets.forEach((t, i) => spawnTarget(t, i));
+}
+
+function spawnTarget(target, index) {
+  const angle = Math.random() * Math.PI * 2;
+  const radius = 0.45 + Math.random() * 1.15;
+  const height = 0.22 + Math.random() * 1.05;
+  target.position.set(
+    arenaOrigin.x + Math.cos(angle) * radius,
+    arenaOrigin.y + height,
+    arenaOrigin.z + Math.sin(angle) * radius
+  );
+  target.userData.baseY = target.position.y;
+  target.userData.phase = Math.random() * Math.PI * 2;
+  target.userData.alive = true;
+  target.userData.dying = 0;
+  target.userData.born = performance.now();
+  target.visible = true;
+  target.scale.setScalar(0.001);
+}
+
+function hitTarget(target) {
+  if (!target.userData.alive) return;
+  target.userData.alive = false;
+  score += 1;
+  updateHud();
+  beep(760 + Math.random() * 220, 0.06);
+  const dieAt = performance.now();
+  target.userData.dying = dieAt;
+  setTimeout(() => {
+    if (phase !== 'playing') { target.visible = false; return; }
+    spawnTarget(target, 0);
+  }, 280);
+}
+
+function updateTargets(now, dt) {
+  for (const t of targets) {
+    if (!t.visible) continue;
+    const ud = t.userData;
+    if (ud.dying && now - ud.dying < 280) {
+      const k = 1 - (now - ud.dying) / 280;
+      t.scale.setScalar(Math.max(0.001, k));
+      t.rotation.y += dt * 6;
+      continue;
+    }
+    if (ud.dying) { ud.dying = 0; t.scale.setScalar(1); }
+    const grow = Math.min(1, (now - ud.born) / 220);
+    t.scale.setScalar(grow);
+    t.position.y = ud.baseY + Math.sin(now / 700 + ud.phase) * 0.03;
+    t.rotation.y += dt * 0.9;
+    ud.halo.rotation.z += dt * 1.6;
+  }
+}
+
+/* ---------- audio ---------- */
+
+let audioCtx = null;
+function beep(freq, dur) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    const t0 = audioCtx.currentTime;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.22, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  } catch (err) { /* audio is a nicety, never a failure */ }
+}
+
+/* ---------- HUD ---------- */
+
+function updateHud() {
+  els.hudScore.textContent = String(score);
+  els.hudTime.textContent = String(Math.max(0, Math.ceil(timeLeft)));
+  els.hudTimeChip.classList.toggle('low', timeLeft <= 5);
+}
+
+function setHint(text, fade) {
+  els.hudHint.textContent = text;
+  els.hudHint.classList.toggle('fade', !!fade);
+}
+
+/* ---------- input ---------- */
+
+function selectHandler(event) {
+  if (phase === 'placing') {
+    if (!reticle.visible) return;
+    placeArena(reticle.position.clone());
+    reticle.visible = false;
+    return;
+  }
+  if (phase !== 'playing') return;
+
+  const frame = event.frame || (renderer.xr.getFrame ? renderer.xr.getFrame() : null);
+  const refSpace = renderer.xr.getReferenceSpace();
+  let aimed = false;
+  if (frame && event.inputSource && event.inputSource.targetRaySpace && refSpace) {
+    try {
+      const pose = frame.getPose(event.inputSource.targetRaySpace, refSpace);
+      if (pose) {
+        tmpMatrix.fromArray(pose.transform.matrix);
+        raycaster.ray.origin.setFromMatrixPosition(tmpMatrix);
+        raycaster.ray.direction.set(0, 0, -1).transformDirection(tmpMatrix);
+        aimed = true;
+      }
+    } catch (err) { /* fall through to camera ray */ }
+  }
+  if (!aimed) {
+    camera.updateMatrixWorld();
+    raycaster.ray.origin.setFromMatrixPosition(camera.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).transformDirection(camera.matrixWorld);
+  }
+  raycaster.near = 0;
+  raycaster.far = 12;
+
+  const live = targets.filter((t) => t.visible && t.userData.alive);
+  const hits = raycaster.intersectObjects(live, true);
+  if (hits.length) {
+    let node = hits[0].object;
+    while (node && !targets.includes(node)) node = node.parent;
+    if (node) hitTarget(node);
+    return;
+  }
+
+  // Aim assist: on a phone the tap ray is coarse, so the target closest to the
+  // ray within a narrow cone counts as hit.
+  let best = null, bestAngle = 0.16; // ~9 degrees
+  for (const t of live) {
+    tmpVec.copy(t.position).sub(raycaster.ray.origin);
+    const dist = tmpVec.length();
+    if (dist < 0.15 || dist > 8) continue;
+    const angle = tmpVec.normalize().angleTo(raycaster.ray.direction);
+    if (angle < bestAngle) { bestAngle = angle; best = t; }
+  }
+  if (best) hitTarget(best);
+}
+
+/* ---------- session lifecycle ---------- */
+
+async function startRound() {
+  els.status.textContent = 'Checking AR support…';
+  els.startBtn.disabled = true;
+
+  if (!('xr' in navigator) || !navigator.xr) {
+    showUnsupported(
+      'No WebXR on this browser',
+      'This browser does not expose WebXR, the browser feature AR needs. On Android, Chrome has it; most desktop browsers and all iPhones do not.',
+      'xr: missing'
+    );
+    return;
+  }
+
+  let supported = false;
+  try {
+    supported = await navigator.xr.isSessionSupported('immersive-ar');
+  } catch (err) {
+    supported = false;
+  }
+  if (!supported) {
+    showUnsupported(
+      'AR session not available',
+      'WebXR is present, but this device can\'t start an immersive AR session. On Android that usually means Google Play Services for AR (ARCore) is missing, disabled or out of date.',
+      'xr: present, immersive-ar: unsupported'
+    );
+    return;
+  }
+
+  if (!renderer) buildScene();
+
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'],
+      optionalFeatures: ['dom-overlay', 'local-floor'],
+      domOverlay: { root: els.hud },
+    });
+  } catch (err) {
+    const name = (err && err.name) || 'Error';
+    const reason = name === 'NotAllowedError'
+      ? 'The camera permission was refused, so AR could not start. Allow camera access for this page in Chrome (tap the lock icon in the address bar, then Permissions), then try again.'
+      : name === 'NotSupportedError'
+        ? 'This phone supports AR, but not the surface-detection feature this game needs (hit-test). ARCore may need updating.'
+        : 'AR could not start (' + name + '). ' + ((err && err.message) || '');
+    showUnsupported('AR did not start', reason, 'requestSession: ' + name);
+    return;
+  }
+
+  await onSessionStarted(session);
+}
+
+async function onSessionStarted(s) {
+  s.addEventListener('select', selectHandler);
+  s.addEventListener('end', onSessionEnd);
+
+  renderer.xr.setReferenceSpaceType('local');
+  try {
+    await renderer.xr.setSession(s);
+  } catch (err) {
+    showError('Could not attach the AR view: ' + (err && err.message ? err.message : err));
+    try { await s.end(); } catch (e) {}
+    return;
+  }
+
+  phase = 'placing';
+  roundRunning = true;
+  arenaPlaced = false;
+  placingSince = performance.now();
+  sweepHintShown = false;
+  score = 0;
+  timeLeft = ROUND_SECONDS;
+  updateHud();
+  setHint('Tap the floor to place the arena');
+
+  els.start.classList.add('hidden');
+  els.unsupported.classList.add('hidden');
+  els.result.classList.add('hidden');
+  els.hud.classList.remove('hidden');
+  els.status.textContent = '';
+
+  try {
+    const viewerSpace = await s.requestReferenceSpace('viewer');
+    if (typeof s.requestHitTestSource === 'function') {
+      hitTestSource = await s.requestHitTestSource({ space: viewerSpace });
+      hitTestReady = true;
+    }
+  } catch (err) {
+    showError('Surface detection failed to start: ' + (err && err.message ? err.message : err));
+  }
+
+  clock.last = 0;
+  renderer.setAnimationLoop(renderFrame);
+}
+
+function onSessionEnd() {
+  renderer.setAnimationLoop(null);
+  try { if (hitTestSource) hitTestSource.cancel(); } catch (e) {}
+  hitTestSource = null;
+  hitTestReady = false;
+  session = null;
+  reticle.visible = false;
+  targets.forEach((t) => { t.visible = false; t.userData.alive = false; });
+  els.hud.classList.add('hidden');
+  const wasRunning = roundRunning;
+  roundRunning = false;
+  phase = 'idle';
+  if (wasRunning) endRound();
+}
+
+function endRound() {
+  phase = 'over';
+  els.finalScore.textContent = String(score);
+  els.resultLine.textContent = score === 1 ? 'target hit' : 'targets hit';
+  els.resultTitle.textContent = score >= 12 ? 'Sharp shooting' : score >= 6 ? 'Not bad' : 'Warm-up done';
+  els.result.classList.remove('hidden');
+  els.start.classList.add('hidden');
+  els.unsupported.classList.add('hidden');
+}
+
+function renderFrame(time, frame) {
+  const now = performance.now();
+  const dt = clock.last ? Math.min((time - clock.last) / 1000, 0.1) : 0.016;
+  clock.last = time;
+
+  if (frame && hitTestReady && hitTestSource && !arenaPlaced) {
+    const refSpace = renderer.xr.getReferenceSpace();
+    const results = frame.getHitTestResults(hitTestSource);
+    if (results.length > 0) {
+      const pose = results[0].getPose(refSpace);
+      if (pose) {
+        reticle.visible = true;
+        reticle.position.setFromMatrixPosition(tmpMatrix.fromArray(pose.transform.matrix));
+      }
+    } else {
+      reticle.visible = false;
+      if (!sweepHintShown && now - placingSince > 3500) {
+        sweepHintShown = true;
+        setHint('Sweep your phone slowly across the floor');
+      }
+    }
+  }
+
+  if (phase === 'playing') {
+    timeLeft -= dt;
+    updateHud();
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      updateHud();
+      phase = 'over';
+      if (session) {
+        session.end().catch(() => {
+          const wasRunning = roundRunning;
+          roundRunning = false;
+          phase = 'idle';
+          if (wasRunning) endRound();
+        });
+      }
+      return;
+    }
+  }
+
+  updateTargets(now, dt);
+  renderer.render(scene, camera);
+}
+
+/* ---------- screens ---------- */
+
+function showUnsupported(title, reason, diag) {
+  els.startBtn.disabled = false;
+  els.status.textContent = '';
+  els.unsupportedTitle.textContent = title;
+  els.unsupportedReason.textContent = reason;
+  els.diag.textContent = 'secure context: ' + (window.isSecureContext ? 'yes' : 'no') + '  ·  ' + diag;
+  els.start.classList.add('hidden');
+  els.result.classList.add('hidden');
+  els.unsupported.classList.remove('hidden');
+}
+
+function goHome() {
+  els.start.classList.remove('hidden');
+  els.unsupported.classList.add('hidden');
+  els.result.classList.add('hidden');
+  els.startBtn.disabled = false;
+  els.status.textContent = '';
+}
+
+els.startBtn.addEventListener('click', startRound);
+els.retryBtn.addEventListener('click', () => { goHome(); startRound(); });
+els.againBtn.addEventListener('click', () => { els.result.classList.add('hidden'); startRound(); });
+els.homeBtn.addEventListener('click', goHome);
+
+/* ---------- desktop preview (?preview=1) ----------
+   Not part of the phone flow: renders the arena against a flat backdrop so the
+   scene can be eyeballed in a normal browser without AR hardware. */
+if (new URLSearchParams(location.search).get('preview') === '1') {
+  previewMode = true;
+  buildScene();
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(12, 12).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0x2b3240, roughness: 1 })
+  );
+  floor.position.y = 0;
+  scene.add(floor);
+  camera.position.set(0, 1.15, 0.35);
+  camera.lookAt(0, 0.6, -1.2);
+  placeArena(new THREE.Vector3(0, 0, -1.2));
+  els.start.classList.add('hidden');
+  els.hud.classList.remove('hidden');
+  setHint('Preview mode');
+  targets.forEach((t) => { t.userData.born = 0; t.scale.setScalar(1); });
+  renderer.setAnimationLoop(() => {
+    updateTargets(performance.now(), 0.016);
+    renderer.render(scene, camera);
+  });
+}
+</script>
+</body>
+</html>
